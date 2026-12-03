@@ -1,0 +1,18 @@
+Collaborative Filtering Evaluation, for Test set
+=============================================
+
+Collaborative Filtering Evaluation, Using k:27
+CF RMSE: 0.8150
+CF MAE: 0.6128
+
+Movie Mean RMSE: 0.9556
+Movie Mean MAE: 0.7374
+
+User Mean RMSE: 0.9443
+User Mean MAE: 0.7283
+
+Bias Baseline RMSE: 0.8528
+Bias Baseline MAE: 0.6484
+
+Coverage: 99.9165%
+---------------------------------------------

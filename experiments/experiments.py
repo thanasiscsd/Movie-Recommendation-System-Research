@@ -4,6 +4,7 @@ import pickle
 import os
 from cf import create_ratings_file,create_similarities_file,predict_rating,predict_rating_k
 from main import create_json
+import matplotlib.pyplot as plt
 
 PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 os.chdir(PROJECT_DIR)
@@ -272,7 +273,7 @@ def create_train_set_similarities_file():
     with open(os.path.join(EXPERIMENTS_DIR, "ratings_split.pkl"), "rb") as f:
         train_user_ratings, train_movie_voters, train_user_means, validation_movie_voters, validation_user_ratings, test_user_ratings, test_movie_voters = pickle.load(f)
 
-    target_movies=validation_movie_voters.keys() & train_movie_voters.keys() #We want to calculate similarities only for movies appearing in both sets
+    target_movies=(validation_movie_voters.keys() | test_movie_voters.keys() )& train_movie_voters.keys() #We want to calculate similarities only for movies appearing in both sets (validation and training, or test and training)
 
     target_movie_voters={movie_index: train_movie_voters[movie_index]
                          for movie_index in target_movies}
@@ -281,16 +282,105 @@ def create_train_set_similarities_file():
 
     create_similarities_file(target_movie_voters,train_user_ratings,train_user_means,10,True)
 
-def evaluate_cf_model(cold_start_movies): #function that evaluates cf_model, using MAE and RMSE, using different k's
 
-    results_file=os.path.join(EXPERIMENTS_DIR, "cf_evaluation.txt") #create file with results
+def create_biases_file(train_user_ratings,train_movie_voters,regularization,iterations): #function that creates file and calculates users and movies biases, for baseline to compare with actual cf model
 
-    if os.path.exists(results_file):
-        print("Check cf_evaluation.txt for results")
-        return
+    biases_file = os.path.join(EXPERIMENTS_DIR, "biases.pkl")
+
+    if os.path.exists(biases_file):
+
+            return
+
+    print("Creating biases.pkl file . . . ")
+
+    # rui = μ + bu + bi
+
+    # rui: rating of user u for movie i
+    # μ: global mean of all movie ratings
+    # bu: bias of user u
+    # bi: bias of movie i
+
+    # {key: user_id, value:bias}
+    user_bias={user_id: 0.0 for user_id in train_user_ratings} # initialize as 0
+
+    # {key: movie_index, value:bias}
+    movie_bias={movie_index: 0.0 for movie_index in train_movie_voters} # initialize as 0
+
+    len_ratings=sum(len(ratings) for ratings in train_user_ratings.values()) #get number of all ratings
+
+    sum_ratings=sum(sum(ratings.values()) for ratings in train_user_ratings.values()) #get sum of all ratings
+
+    global_mean=sum_ratings/len_ratings #μ
+
+    for i in range (iterations):
+
+        #User bias calculation
+
+        #numerator = Σi( rui - μ - bi )
+        #denominator = len(ratings of user u) + regularization
+
+        #bu = numerator / denominator
+
+        for user_id,ratings in train_user_ratings.items():
+
+            numerator=sum(rating - global_mean - movie_bias[movie_index]
+                          for movie_index,rating in ratings.items())
+
+            denominator=len(ratings)+regularization
+
+            user_bias[user_id]=numerator/denominator
+
+        #Movie bias calculation
+
+        #numerator = Σu( rui - μ - bu )
+        #denominator = len(users of movie i) + regularization
+
+        #bi = numerator / denominator
+
+        for movie_index,voters in train_movie_voters.items():
+
+            numerator=sum(rating - global_mean - user_bias[user_id]
+                          for user_id,rating in voters.items())
+
+            denominator=len(voters)+regularization
+
+            movie_bias[movie_index]=numerator/denominator
+
+    biases=(global_mean,user_bias,movie_bias)
+    with open(biases_file, "wb") as f:
+        pickle.dump(biases, f)
+
+    print("biases.pkl successfully created")
+
+
+
+
+
+
+def evaluate_cf_model(cold_start_movies,useValidation): #function that evaluates cf_model on validation set and test set, using MAE and RMSE, using different k's
+
+    if useValidation:
+
+        results_file=os.path.join(EXPERIMENTS_DIR, "cf_validation_evaluation.txt") #create file with results
+
+        if os.path.exists(results_file):
+            print("Check cf_validation_evaluation.txt for results")
+            return
+
+        set = "Validation set"
+
+    else:
+        results_file=os.path.join(EXPERIMENTS_DIR, "cf_test_evaluation.txt")
+
+        if (os.path.exists(results_file)):
+            print("Check cf_test_evaluation.txt for results")
+            return
+
+        set = "Test set"
 
     with open(results_file, "w", encoding="utf-8") as f:
-        f.write("Collaborative Filtering Evaluation\n")
+        title="Collaborative Filtering Evaluation, for "+set+"\n"
+        f.write(title)
         f.write("=" * 45 + "\n")
 
     #use MAE and RMSE for evaluation
@@ -302,19 +392,36 @@ def evaluate_cf_model(cold_start_movies): #function that evaluates cf_model, usi
 
         (train_user_ratings,train_movie_voters,train_user_means,validation_movie_voters,validation_user_ratings,test_user_ratings,test_movie_voters) = pickle.load(f)
 
-        del validation_movie_voters,test_user_ratings,test_movie_voters
+        del validation_movie_voters,test_movie_voters
+
+    create_biases_file(train_user_ratings,train_movie_voters,10,20)
 
     # Load similarities
     with open(os.path.join(directory, "train_set_similarities.pkl"), "rb") as f:
         similarities = pickle.load(f)
 
+    #Load biases and global mean
+    with open(os.path.join(directory, "biases.pkl"), "rb") as f:
+        global_mean,user_bias,movie_bias = pickle.load(f)
+
 
     movies_means={movie_index : np.mean(list(movie_voters.values())) #Baseline for to compare predictions with (mean of movies ratings)
                   for movie_index,movie_voters in train_movie_voters.items()}
 
-    k_values=[None,1,3,5,7,9,11,13,15,17,19,21,31,51,71,91]
+    if useValidation:
+
+        k_values=[None,1,3,5,7,9,11,13,15,17,19,21,23,25,27,29,31,51,71,91] #test different k's in validation set
+        user_ratings_to_evaluate=validation_user_ratings #check for validation set
+
+    else:
+
+        k_values=[27] #pick k with best results in cf_validation_evaluation.txt for test set
+        user_ratings_to_evaluate=test_user_ratings #check for only test set
 
     first_iteration = True #Calculate coverage and baseline errors, only on first iteration since they stay the same
+
+    k_RMSE = []
+    k_MAE = []
 
     for k in k_values:
 
@@ -322,13 +429,20 @@ def evaluate_cf_model(cold_start_movies): #function that evaluates cf_model, usi
         squared_errors = []
 
         if first_iteration:
-            baseline_absolute_errors = []
-            baseline_squared_errors = []
+
+            movie_baseline_absolute_errors = []
+            movie_baseline_squared_errors = []
+
+            user_baseline_absolute_errors = []
+            user_baseline_squared_errors = []
+
+            bias_baseline_absolute_errors = []
+            bias_baseline_squared_errors = []
 
             successful_predictions = 0
-            total_validation_ratings = 0
+            total_set_ratings = 0
 
-        for user_id,ratings in validation_user_ratings.items(): #for each user and rating in validation set
+        for user_id,ratings in user_ratings_to_evaluate.items(): #for each user and rating in set
 
             for movie_index,rating in ratings.items():
 
@@ -336,7 +450,7 @@ def evaluate_cf_model(cold_start_movies): #function that evaluates cf_model, usi
 
                     if first_iteration:
 
-                        total_validation_ratings += 1
+                        total_set_ratings += 1
 
                     if k is not None:
 
@@ -349,13 +463,29 @@ def evaluate_cf_model(cold_start_movies): #function that evaluates cf_model, usi
 
                         if first_iteration:
 
-                            baseline_prediction = movies_means[movie_index]
+                            movie_baseline_prediction = movies_means[movie_index]
 
-                            baseline_error = rating - baseline_prediction
+                            user_baseline_prediction = train_user_means[user_id]
 
-                            baseline_absolute_errors.append(abs(baseline_error))
+                            bias_baseline_prediction = np.clip(global_mean + user_bias[user_id] + movie_bias[movie_index],0.5,5) #keep [0.5,5] range
 
-                            baseline_squared_errors.append(np.square(baseline_error))
+                            movie_baseline_error = rating - movie_baseline_prediction
+
+                            user_baseline_error= rating - user_baseline_prediction
+
+                            bias_baseline_error = rating - bias_baseline_prediction
+
+                            movie_baseline_absolute_errors.append(abs(movie_baseline_error))
+
+                            movie_baseline_squared_errors.append(np.square(movie_baseline_error))
+
+                            user_baseline_absolute_errors.append(abs(user_baseline_error))
+
+                            user_baseline_squared_errors.append(np.square(user_baseline_error))
+
+                            bias_baseline_absolute_errors.append(abs(bias_baseline_error))
+
+                            bias_baseline_squared_errors.append(np.square(bias_baseline_error))
 
                             successful_predictions += 1
 
@@ -369,30 +499,52 @@ def evaluate_cf_model(cold_start_movies): #function that evaluates cf_model, usi
 
         RMSE=np.sqrt(np.mean(squared_errors))
 
+        k_MAE.append(MAE)
+        k_RMSE.append(RMSE)
+
         if first_iteration:
 
-            baseline_MAE=np.mean(baseline_absolute_errors)
+            movie_baseline_MAE=np.mean(movie_baseline_absolute_errors)
 
-            baseline_RMSE=np.sqrt(np.mean(baseline_squared_errors))
+            movie_baseline_RMSE=np.sqrt(np.mean(movie_baseline_squared_errors))
 
-            coverage=successful_predictions/total_validation_ratings*100
+            user_baseline_MAE=np.mean(user_baseline_absolute_errors)
+
+            user_baseline_RMSE=np.sqrt(np.mean(user_baseline_squared_errors))
+
+            bias_baseline_MAE=np.mean(bias_baseline_absolute_errors)
+
+            bias_baseline_RMSE=np.sqrt(np.mean(bias_baseline_squared_errors))
+
+            coverage=successful_predictions/total_set_ratings*100
 
         if k is not None:
             title=f"Collaborative Filtering Evaluation, Using k:{k}"
 
         else:
-            title="Collaborative Filtering Evaluation (Without K)"
+            title="Collaborative Filtering Evaluation (All k neighbors)"
 
         if first_iteration:
-            result =( f"\n{title}\n"
-                f"RMSE: {RMSE:.4f}\n"
-                f"Baseline RMSE: {baseline_RMSE:.4f}\n"
-                f"MAE: {MAE:.4f}\n"
-                f"Baseline MAE: {baseline_MAE:.4f}\n"
-                f"Coverage: {coverage:.4f}%\n"
-                + "-" * 45 + "\n")
+
+            result = (
+                    f"\n{title}\n"
+                    f"CF RMSE: {RMSE:.4f}\n"
+                    f"CF MAE: {MAE:.4f}\n"
+                    f"\n"
+                    f"Movie Mean RMSE: {movie_baseline_RMSE:.4f}\n"
+                    f"Movie Mean MAE: {movie_baseline_MAE:.4f}\n"
+                    f"\n"
+                    f"User Mean RMSE: {user_baseline_RMSE:.4f}\n"
+                    f"User Mean MAE: {user_baseline_MAE:.4f}\n"
+                    f"\n"
+                    f"Bias Baseline RMSE: {bias_baseline_RMSE:.4f}\n"
+                    f"Bias Baseline MAE: {bias_baseline_MAE:.4f}\n"
+                    f"\n"
+                    f"Coverage: {coverage:.4f}%\n"
+                    + "-" * 45 + "\n")
         else:
-            result = (f"\n{title}\n"
+            result = (
+                      f"\n{title}\n"
                       f"RMSE: {RMSE:.4f}\n"
                       f"MAE: {MAE:.4f}\n"
                       + "-" * 45 + "\n")
@@ -403,6 +555,26 @@ def evaluate_cf_model(cold_start_movies): #function that evaluates cf_model, usi
         with open(results_file, "a", encoding="utf-8") as f:
             f.write(result)
 
+    if useValidation:
+        plt.figure(figsize=(10, 6))
+
+        x_values=k_values[1:] + ["All"]
+
+        rmse_values = k_RMSE[1:] + [k_RMSE[0]] #show All neighbors last instead of first
+        mae_values = k_MAE[1:] + [k_MAE[0]]
+
+        plt.plot(x_values, rmse_values, marker='o', label='RMSE')
+        plt.plot(x_values, mae_values, marker='o', label='MAE')
+
+        plt.xlabel("Number of Neighbors (K)")
+        plt.ylabel("Error")
+        plt.title("CF Model Performance for Different K Values")
+        plt.legend()
+        plt.grid(True)
+
+        plt.savefig(os.path.join(EXPERIMENTS_DIR, "cf_k_comparison.png"))
+        plt.show()
+
 
 if __name__=="__main__":
 
@@ -410,7 +582,8 @@ if __name__=="__main__":
 
     create_train_set_similarities_file()
 
-    evaluate_cf_model(cold_start_movies)
+    evaluate_cf_model(cold_start_movies,True)
+    evaluate_cf_model(cold_start_movies,False)
 
 
 
